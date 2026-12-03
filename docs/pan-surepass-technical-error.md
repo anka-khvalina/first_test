@@ -14,7 +14,12 @@
 6. После подтверждения мобильное приложение вызывает `POST /api/v1/pan/Surepass/save`. Обязательны `pan`, `fatherFirstName`, `fatherLastName` и `dob`. Без подтверждённой строки `iti_pan_parsed` метод отвечает 400.
 7. `save` пишет в `Contact` номер и имя из `iti_pan_parsed`, имя отца и дату рождения из тела запроса.
 8. Для нового клиента `save` вызывает `CompleteStep/{contactId}/PanStarted` и публикует `in.*.client.panverification.done` с `contactId` и `pan`.
-9. Потребитель топика закрывает шаг `PanVerification`, пишет PAN в заявку, переводит заявку в Aadhaar verification и вызывает `CompleteStep` со шагом `PanDone`.
+9. Потребитель топика `ClientRegistrationConsumer` по сообщению делает четыре действия:
+    1. закрывает шаг `PanVerification`;
+    2. пишет `message.Pan` в `application.Pan`;
+    3. переводит заявку в Aadhaar verification, состояние `InProgress`;
+    4. вызывает `CompleteStep` со шагом `PanDone`.
+    Пункт 2 возможен только потому, что в сообщении есть номер. Пустое сообщение обновить заявку не может: писать нечего.
 10. Поля `TSPanSource` в `Contact` нет.
 
 ## Что делаем
@@ -72,24 +77,23 @@
 - `Name`
 - `GenderId`
 
-Для нового клиента дальше делаем то же, что успешный `save` делает сегодня:
+Сейчас `save` до смены шага не доходит, если нет подтверждённого `iti_pan_parsed`: сразу 400 «No confirmed pan found for current client». После 500 такой строки нет, поэтому текущий `save` шаг не двигает.
+
+На новом пути, после проверки признака, метод для нового клиента делает только смену шага:
 
 1. `CompleteStep/{contactId}/PanStarted`
-2. Сообщение в `in.*.client.panverification.done`
-
-Сообщение без имени и без данных карты. В нём контакт, номер PAN из поля и признак, что Surepass проверку не выполнил:
+2. Пустое сообщение в `in.*.client.panverification.done`: контакт и признак, без номера и без данных карты.
 
 ```json
 {
   "contactId": "...",
-  "pan": "TESTQ1234Q",
   "surepassVerified": false
 }
 ```
 
-Номер в сообщении нужен: потребитель топика пишет `application.Pan` и по контакту находит заявку. Признак `surepassVerified: false` значит, что PAN через Surepass не верифицирован.
+Номер из тела `save` в топик не кладётся и в заявку не пишется. Заявку им обновить нельзя.
 
-Потребитель по этому сообщению, как и сейчас, закрывает шаг `PanVerification`, переводит заявку на Aadhaar verification и вызывает `CompleteStep` со шагом `PanDone`. Клиент уходит на DigiLocker.
+Потребитель на `surepassVerified: false` выполняет пункты 1, 3 и 4 из текущего разбора топика: закрывает `PanVerification`, переводит заявку в Aadhaar verification и вызывает `PanDone`. Пункт 2 не выполняет, `application.Pan` не меняет. Клиент уходит на DigiLocker.
 
 Для клиента, который не новый, `PanStarted` и топик не вызываются. Так устроен текущий успешный `save`.
 
@@ -114,5 +118,5 @@
 3. Surepass ответил 200 с валидным PAN. Ответ `details`, экран подтверждения и `save` работают как сейчас. После `save` у контакта `TSPanSource = Surepass`.
 4. Мобильное приложение после 500 вызывает `save` с введённым PAN и `surepassVerified: false`, без имени отца и даты рождения. Метод отвечает успехом.
 5. На этом `save` поля `TSID`, части имени, имя отца, дата рождения, `Name`, `GenderId` и `TSPanSource` не меняются. Строка `iti_pan_parsed` не создаётся.
-6. Для нового клиента уходят `PanStarted` и сообщение `panverification.done` с введённым PAN и `surepassVerified: false`. Шаг `PanVerification` закрывается, заявка переходит к Aadhaar, фиксируется `PanDone`.
+6. Для нового клиента уходят `PanStarted` и сообщение `panverification.done` без номера, с `surepassVerified: false`. Шаг `PanVerification` закрывается, заявка переходит в Aadhaar verification, фиксируется `PanDone`. `application.Pan` остаётся прежним.
 7. `save` с `surepassVerified: false` без предшествующего 500 от `details` отвечает 400, шаг PAN не закрывается.
