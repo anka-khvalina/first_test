@@ -4,6 +4,38 @@
 
 Экран ввода PAN не меняется. Меняется только то, как клиент проходит шаг, если Surepass недоступен. Получение PAN через DigiLocker в эту итерацию не входит: его делаем отдельно, по уже описанному [IN-8242](https://infinto.atlassian.net/wiki/spaces/ITA/pages/4132339714/IN-8242.+MS2+Digilocker+Fetch+Pan).
 
+## Общая схема
+
+```mermaid
+flowchart TD
+    pan["Ввод PAN"] --> surepass["Surepass"]
+    surepass -->|"успех"| ok["Экран подтверждения<br/>PANsource = Surepass"]
+    surepass -->|"HTTP 5xx"| tech["Без экрана подтверждения<br/>save: PAN и surepassVerified = false<br/>Contact и PANsource не заполняем"]
+    surepass -->|"отрицательный результат"| rej["Отказ"]
+    ok --> std["Стандартный флоу"]
+    tech --> dl["DigiLocker"]
+    dl -->|"PAN получен"| dlok["PANsource = DigiLocker"]
+    dl -->|"нет PAN, ошибка или нет consent"| kong["PANsource = Kong"]
+    dlok --> std
+    kong --> kcheck["Проверки Kong до бюро"]
+    kcheck -->|"хотя бы одна успешна"| go["Продолжаем флоу"]
+    kcheck -->|"все неуспешны"| krej["Отказ"]
+
+    classDef start fill:#607d8b,color:#fff,stroke:#455a64
+    classDef ok fill:#2e7d32,color:#fff,stroke:#1b5e20
+    classDef tech fill:#ef6c00,color:#fff,stroke:#e65100
+    classDef bad fill:#c62828,color:#fff,stroke:#b71c1c
+
+    class pan,surepass start
+    class ok,dlok,std,go ok
+    class tech,dl,kong,kcheck tech
+    class rej,krej bad
+```
+
+Зелёным показан путь, где PAN уже подтверждён и клиент идёт стандартным флоу. Красным — отказ: при отрицательном ответе Surepass DigiLocker не вызывается, при пустом результате проверок Kong клиент тоже не проходит дальше. Оранжевым — обход технической ошибки.
+
+Этот документ описывает оранжевую ветку от ответа Surepass HTTP 5xx до входа на шаг DigiLocker. Разбор ответа DigiLocker и проверки Kong остаются следующими итерациями.
+
 ## Как сейчас
 
 1. Клиент вводит номер PAN на текущем экране. Состав экрана не меняется.
