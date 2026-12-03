@@ -243,7 +243,15 @@ app --> client: шаг продолжается
 }
 ```
 
-Метод принимает вызов в любом случае. При `surepassVerified: false` делает следующее.
+Метод принимает вызов в любом случае.
+
+Обычный `save`, когда `surepassVerified` не передан или равен `true`:
+
+1. Сохранение идёт как сейчас.
+2. В `iti_pan_integration` текущего прохождения ставится `surepass_verified = true`.
+3. На consent при этом признаке `docDetails` не вызывается. Данные Surepass не перезаписываются. Полное условие вызова — в пункте 6.
+
+При `surepassVerified: false` метод делает следующее.
 
 1. `iti_pan_parsed` не ищет и не создаёт. Сейчас без этой строки `save` отвечает 400 «No confirmed pan found for current client» и шаг не закрывает. На этой ветке такой проверки нет.
 2. `Contact` не обновляет.
@@ -275,14 +283,11 @@ app --> client: шаг продолжается
 
 ### 6. Когда запрашиваем карточку
 
-`POST /digilocker/docDetails` вызывается из `POST /client/digilocker/consent`, когда включён `EnablePanVerification`. Пока флаг выключен, вызова нет.
+`POST /client/digilocker/consent` читает `surepass_verified` из `iti_pan_integration` текущего прохождения и решает, вызывать ли `POST /digilocker/docDetails`.
 
-Перед вызовом ClientService читает признак `surepass_verified` из `iti_pan_integration` текущего прохождения шага PAN. Туда его пишет `save`:
-
-- обычный успешный `save` ставит `surepass_verified = true`;
-- `save` с `surepassVerified: false` ставит `surepass_verified = false`.
-
-Если `surepass_verified = true`, `docDetails` не вызывается. Данные Surepass не перезаписываются. Если признака нет или он `false`, и функциональность включена, карточка запрашивается.
+1. `EnablePanVerification` выключен. `docDetails` не вызывается.
+2. `EnablePanVerification` включён и `surepass_verified = true`. Признак ставит обычный успешный `save`. `docDetails` не вызывается. Номер, имя и остальные данные Surepass не перезаписываются.
+3. `EnablePanVerification` включён и `surepass_verified` равен `false` или отсутствует. `docDetails` вызывается.
 
 Aadhaar на этом шаге обрабатывается как сейчас и от статуса PAN не зависит. Ошибка PAN не меняет ответ consent и не останавливает клиента.
 
