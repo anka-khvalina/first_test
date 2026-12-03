@@ -12,7 +12,7 @@
 flowchart TD
     pan["Ввод PAN"] --> surepass["Surepass"]
     surepass -->|"успех"| ok["Экран подтверждения<br/>Contact.TSPanSource = Surepass"]
-    surepass -->|"HTTP 500 или нет<br/>pan_status, aadhaar_seeding_status, category"| tech["GET details: ClientService 500,<br/>Gateway 200 пустой или неполный<br/>записи iti_pan_integration нет"]
+    surepass -->|"HTTP 500 или пустые<br/>pan_status, aadhaar_seeding_status, category"| tech["GET details закрывает шаг<br/>confirmed = true<br/>nextStep, save не вызывается"]
     surepass -->|"отрицательный результат"| rej["Отказ"]
     ok --> std["Стандартный флоу"]
     tech --> dl["POST /digilocker/docDetails"]
@@ -108,19 +108,8 @@ client -> app: вводит номер PAN
 app -> gw: GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details
 gw -> cs: GET /api/v1/pan/Surepass/{pan}/details
 cs -> sp: запрос PAN
-sp --> cs: HTTP 500\nили нет pan_status,\naadhaar_seeding_status, category
+sp --> cs: HTTP 500\nили пустые pan_status,\naadhaar_seeding_status, category
 cs -> cs: PanSurpassLog\niti_pan_integration не создаём
-cs --> gw: HTTP 500
-gw --> app: HTTP 200\nпустое тело или часть полей
-
-note over app
-  экран подтверждения не показываем
-end note
-
-app -> gw: POST /gatewayservice/clients/api/v1/pan/Surepass/save\nтолько pan
-gw -> cs: POST /api/v1/pan/Surepass/save
-cs -> cs: iti_pan_parsed не ищем и не создаём
-note over crm: Contact не обновляем
 
 alt новый клиент
   cs -> aps: POST /api/v1/Registration/CompleteStep/{contactId}\nшаг PanStarted
@@ -131,6 +120,15 @@ alt новый клиент
 else клиент не новый
   note over cs: PanStarted и топик не вызываем
 end
+
+cs --> gw: HTTP 500
+gw --> app: HTTP 200\nconfirmed = true\nпустое тело или часть полей
+app -> app: nextStep
+note over app
+  шаг уже закрыт
+  экран подтверждения не показываем
+  POST /api/v1/pan/Surepass/save не вызываем
+end note
 
 == DigiLocker ==
 
@@ -172,82 +170,37 @@ app --> client: шаг продолжается
 Как читается схема.
 
 1. Клиент вводит PAN. Мобильное приложение вызывает `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details`.
-2. Surepass ответил HTTP 500 либо не прислал `pan_status`, `aadhaar_seeding_status` или `category`. `GET /api/v1/pan/Surepass/{pan}/details` отвечает HTTP 500 и не создаёт `iti_pan_integration`. Мобильное приложение получает HTTP 200 с пустым или неполным телом.
-3. Экран подтверждения не открывается. Мобильное приложение вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` только с `pan`.
-4. Записи `iti_pan_integration` нет, поэтому `POST /api/v1/pan/Surepass/save` не ищет `iti_pan_parsed` и не обновляет `Contact`.
-5. Новый клиент: `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanStarted` и `in.*.client.panverification.done` с `contactId`, без `pan`. `ClientRegistrationConsumer` закрывает `PanVerification`, переводит заявку в Aadhaar verification и вызывает `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanDone`. `application.Pan` пустой.
-6. На `POST /client/digilocker/consent` карточка запрашивается, если `EnablePanVerification` включён и по заявке нет записи `iti_pan_integration` успешного `GET /api/v1/pan/Surepass/{pan}/details`.
-7. Вызов `POST https://ind-verify.hyperverge.co/api/digilocker/docDetails`. Непустой `pan` — успех: `ALL_FOUND`, `PAN_FOUND` или `PARTIAL_FAILURE`. В `client.pan-verify-log` уходят `PanDetails.Pan`, `PanDetails.Name`, `PanDetails.Dob`, `PanDetails.Gender`, `PanStatus`.
-8. Потребитель пишет `Contact.TSID`, `Contact.TSBirthDate`, `Contact.Name`, `Contact.GenderId`, `Contact.TSPanSource = DigiLocker`. `ApplicationService` пишет `application.Pan`.
-9. Нет `pan`, ошибка или нет consent: в `Contact` пишется только `Contact.TSPanSource = Kong`.
+2. Surepass ответил HTTP 500 либо `pan_status`, `aadhaar_seeding_status` или `category` не пришли или пустые. `GET /api/v1/pan/Surepass/{pan}/details` не создаёт `iti_pan_integration`. Для нового клиента этот же вызов до ответа закрывает шаг: `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanStarted` и `in.*.client.panverification.done` с `contactId`, без `pan`. `ClientRegistrationConsumer` закрывает `PanVerification`, переводит заявку в Aadhaar verification и вызывает `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanDone`. `application.Pan` пустой.
+3. Повторное нажатие кнопки повторяет тот же вызов. Шаг остаётся закрытым, `application.Pan` пустым, `Contact` не меняется.
+4. Мобильное приложение получает HTTP 200 с `confirmed = true` и пустым или неполным телом. Экран подтверждения не открывается. `POST /gatewayservice/clients/api/v1/pan/Surepass/save` не вызывается. Мобильное приложение вызывает `nextStep`. `nextStep` шаг не двигает: к этому моменту он уже закрыт.
+5. На `POST /client/digilocker/consent` карточка запрашивается, если `EnablePanVerification` включён и по заявке нет записи `iti_pan_integration` успешного `GET /api/v1/pan/Surepass/{pan}/details`.
+6. Вызов `POST https://ind-verify.hyperverge.co/api/digilocker/docDetails`. Непустой `pan` — успех: `ALL_FOUND`, `PAN_FOUND` или `PARTIAL_FAILURE`. В `client.pan-verify-log` уходят `PanDetails.Pan`, `PanDetails.Name`, `PanDetails.Dob`, `PanDetails.Gender`, `PanStatus`.
+7. Потребитель пишет `Contact.TSID`, `Contact.TSBirthDate`, `Contact.Name`, `Contact.GenderId`, `Contact.TSPanSource = DigiLocker`. `ApplicationService` пишет `application.Pan`.
+8. Нет `pan`, ошибка или нет consent: в `Contact` пишется только `Contact.TSPanSource = Kong`.
 
 `GET /api/v1/pan/Surepass/{pan}/details` со статусами 400 и 404 на схеме нет: они остаются как сейчас.
 
 ### 1. Экран
 
-Поля и ввод номера PAN остаются. Экран подтверждения открывается только на HTTP 200 от `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details`, в котором непустые `panNumber`, `panStatus`, имя и `gender`.
+Поля и ввод номера PAN остаются. Экран подтверждения открывается на HTTP 200 от `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details` с непустыми `panNumber`, `panStatus`, именем и `gender`. После OK мобильное приложение вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save`.
 
-Пустое тело или неполный набор: экран не показываем, сразу `POST /gatewayservice/clients/api/v1/pan/Surepass/save` и шаг DigiLocker.
+`confirmed = true`: экран подтверждения не показываем и `POST /gatewayservice/clients/api/v1/pan/Surepass/save` не вызываем. Мобильное приложение вызывает `nextStep`. Шаг к этому моменту уже закрыт в `GET /api/v1/pan/Surepass/{pan}/details`.
 
 ### 2. [ClientService] `GET /api/v1/pan/Surepass/{pan}/details`
 
 Метод отвечает **HTTP 500**, если выполняется любое условие:
 
 1. Surepass на этот GET ответил HTTP 500.
-2. В ответе нет `pan_status`, `aadhaar_seeding_status` или `category`. Достаточно одного отсутствующего поля.
+2. `pan_status`, `aadhaar_seeding_status` или `category` не пришли или пришли пустыми. Достаточно одного такого поля.
 
 Сырой ответ пишется в `PanSurpassLog` и наружу не отдаётся.
 
-В обоих случаях:
+В обоих случаях, до ответа:
 
-1. Запись `iti_pan_integration` по этой заявке не создаётся.
+1. Запись `iti_pan_integration` по этой заявке не создаётся. Поле `confirmed` в `iti_pan_integration`, `iti_pan_parsed` и `Contact` не пишется.
 2. Счётчик неуспешных попыток не увеличивается, клиент не попадает в чёрный список. Сейчас попытка списывается до вызова вендора, для этих ответов строку создавать не нужно.
-
-Успешный ответ — не HTTP 500 и в нём есть `pan_status`, `aadhaar_seeding_status` и `category`. Тогда метод отвечает 200 и `GetPanDetailsResponseDto` и создаёт запись `iti_pan_integration` по заявке. Это та запись, которую потом читает `POST /client/digilocker/consent`.
-
-Не меняются: 400 на `pan_status = N` и title `M/s`, 404 на пустой или неразобранный ответ. Поле пришло, но значение неверное — по-прежнему отказ, не этот обход. Строка попытки на 400 и 404, если она пишется сейчас, успешной записью не является.
-
-#### [GatewayService] `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details`
-
-HTTP 500 от `GET /api/v1/pan/Surepass/{pan}/details` мобильному приложению не отдаём. Ответ **HTTP 200**, и это не успешный `GetPanDetailsResponseDto`: `panStatus` в этом теле не заполняем, чтобы набор для экрана подтверждения остался неполным.
-
-1. Surepass ответил HTTP 500. Тело пустое.
-2. Нет `pan_status`, `aadhaar_seeding_status` или `category`. В теле только пришедшие `panNumber`, `firstName`, `middleName`, `lastName`, `gender`, `nameOnCard`.
-
-400 и 404 проксируются как сейчас. Успешный 200 с `GetPanDetailsResponseDto` проксируется как сейчас.
-
-### 3. [GatewayService] `POST /gatewayservice/clients/api/v1/pan/Surepass/save`
-
-На HTTP 200 с пустым или неполным телом `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details` мобильное приложение сразу вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save`:
-
-```json
-{
-  "pan": "TESTQ1234Q"
-}
-```
-
-`fatherFirstName`, `fatherLastName`, `fatherMiddleName` и `dob` в этом вызове необязательны.
-
-### 4. [ClientService] `POST /api/v1/pan/Surepass/save`
-
-| Параметр | Обязательность | Тип | Описание |
-| --- | --- | --- | --- |
-| `pan` | да | string | Номер PAN с экрана |
-| `fatherFirstName` | да, если по заявке есть успешная запись `iti_pan_integration` | string | Имя отца. Если записи нет, можно не передавать |
-| `fatherLastName` | да, если по заявке есть успешная запись `iti_pan_integration` | string | Фамилия отца. Если записи нет, можно не передавать |
-| `fatherMiddleName` | нет | string | Отчество отца |
-| `dob` | да, если по заявке есть успешная запись `iti_pan_integration` | string | Дата рождения. Если записи нет, можно не передавать |
-
-Успешная запись `iti_pan_integration` есть. `POST /api/v1/pan/Surepass/save` работает как сейчас: ищет `iti_pan_parsed`, пишет `Contact`, ставит `Contact.TSPanSource = Surepass`.
-
-Успешной записи нет:
-
-1. `iti_pan_parsed` не ищем и не создаём. Сейчас без этой строки метод отвечает 400 «No confirmed pan found for current client». Здесь этой проверки нет.
-2. `Contact` не обновляем. Запись `iti_pan_integration` на этом вызове не создаём.
-3. `Contact.TSID`, `Contact.TSBirthDate`, `Contact.Name`, `Contact.GenderId` и `Contact.TSPanSource` пишет потребитель `client.pan-verify-log`, пункт 10.
-4. `Contact.TSPanFirstName`, `Contact.TSPanMiddleName`, `Contact.TSPanLastName` пишет [IN-9822](https://infinto.atlassian.net/wiki/spaces/ITA/pages/4324163884/IN-9822+Update+Data+Validation+Logic+on+the+PAN+Verification+Page) из имени Aadhaar.
-5. `Contact.TSPanFatherFirstName`, `Contact.TSPanFatherMiddleName`, `Contact.TSPanFatherLastName` не заполняются.
-6. Новый клиент:
+3. `Contact` не обновляется. `POST /api/v1/pan/Surepass/save` на этой ветке не участвует.
+4. Для нового клиента шаг закрывается здесь:
     1. `POST /api/v1/Registration/CompleteStep/{contactId}`, шаг `PanStarted`.
     2. `in.*.client.panverification.done` без `pan`:
 
@@ -257,19 +210,60 @@ HTTP 500 от `GET /api/v1/pan/Surepass/{pan}/details` мобильному пр
     }
     ```
 
-7. `pan` из тела `POST /api/v1/pan/Surepass/save` в топик и в `application.Pan` не кладётся. `ClientRegistrationConsumer` закрывает `PanVerification`, переводит заявку в Aadhaar verification, состояние `InProgress`, и вызывает `POST /api/v1/Registration/CompleteStep/{contactId}`, шаг `PanDone`.
-8. Клиент не новый: `PanStarted` и `in.*.client.panverification.done` не вызываются. Так устроен текущий успешный `POST /api/v1/pan/Surepass/save`.
+    `ClientRegistrationConsumer` закрывает `PanVerification`, переводит заявку в Aadhaar verification, состояние `InProgress`, и вызывает `POST /api/v1/Registration/CompleteStep/{contactId}`, шаг `PanDone`. `application.Pan` остаётся пустым.
+5. Для клиента, который не новый, `PanStarted` и `in.*.client.panverification.done` не вызываются. Так устроен текущий успешный `POST /api/v1/pan/Surepass/save`.
+6. Повторный вызов с тем же результатом оставляет то же состояние: шаг закрыт, `application.Pan` пустой, `Contact` без изменений, записи `iti_pan_integration` нет.
 
-### 5. `Contact.TSPanSource`
+Успешный ответ — не HTTP 500 и в нём есть `pan_status`, `aadhaar_seeding_status` и `category`. Тогда метод отвечает 200 и `GetPanDetailsResponseDto` и создаёт запись `iti_pan_integration` по заявке. Это та запись, которую потом читает `POST /client/digilocker/consent`.
+
+Не меняются: 400 на `pan_status = N` и title `M/s`, 404 на пустой или неразобранный ответ. Поле пришло, но значение неверное — по-прежнему отказ, не этот обход. Строка попытки на 400 и 404, если она пишется сейчас, успешной записью не является.
+
+#### [GatewayService] `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details`
+
+HTTP 500 от `GET /api/v1/pan/Surepass/{pan}/details` мобильному приложению не отдаём. Ответ **HTTP 200** с полем `confirmed = true`. Это не успешный `GetPanDetailsResponseDto`: `panStatus` в этом теле не заполняем.
+
+| Поле | Обязательность | Тип | Описание |
+| --- | --- | --- | --- |
+| `confirmed` | да на этой ветке | boolean | `true`: шаг уже закрыт в `GET /api/v1/pan/Surepass/{pan}/details`. Мобильное приложение вызывает `nextStep` и не вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` |
+
+1. Surepass ответил HTTP 500. В теле только `confirmed`.
+
+```json
+{
+  "confirmed": true
+}
+```
+
+2. `pan_status`, `aadhaar_seeding_status` или `category` не пришли или пустые. В теле `confirmed` и только пришедшие `panNumber`, `firstName`, `middleName`, `lastName`, `gender`, `nameOnCard`.
+
+400 и 404 проксируются как сейчас. Успешный 200 с `GetPanDetailsResponseDto` проксируется как сейчас, без `confirmed`.
+
+### 3. [ClientService] `POST /api/v1/pan/Surepass/save`
+
+На ветке `confirmed = true` метод не вызывается. Его контракт остаётся для успешного Surepass.
+
+| Параметр | Обязательность | Тип | Описание |
+| --- | --- | --- | --- |
+| `pan` | да | string | Номер PAN с экрана |
+| `fatherFirstName` | да | string | Имя отца |
+| `fatherLastName` | да | string | Фамилия отца |
+| `fatherMiddleName` | нет | string | Отчество отца |
+| `dob` | да | string | Дата рождения |
+
+`POST /gatewayservice/clients/api/v1/pan/Surepass/save` проксирует в `POST /api/v1/pan/Surepass/save`. Метод ищет `iti_pan_parsed`, пишет `Contact`, ставит `Contact.TSPanSource = Surepass`. Для нового клиента вызывает `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanStarted` и публикует `in.*.client.panverification.done` с `contactId` и `pan`.
+
+`Contact.TSID`, `Contact.TSBirthDate`, `Contact.Name`, `Contact.GenderId` на ветке DigiLocker пишет потребитель `client.pan-verify-log`, пункт 9. `Contact.TSPanFirstName`, `Contact.TSPanMiddleName`, `Contact.TSPanLastName` пишет [IN-9822](https://infinto.atlassian.net/wiki/spaces/ITA/pages/4324163884/IN-9822+Update+Data+Validation+Logic+on+the+PAN+Verification+Page) из имени Aadhaar. `Contact.TSPanFatherFirstName`, `Contact.TSPanFatherMiddleName`, `Contact.TSPanFatherLastName` из карточки DigiLocker не заполняются.
+
+### 4. `Contact.TSPanSource`
 
 В `Contact` добавляется `TSPanSource`. Значения: `Surepass`, `DigiLocker`, `Kong`.
 
 1. Успешный `POST /api/v1/pan/Surepass/save`: `Contact.TSPanSource = Surepass`.
-2. `POST /api/v1/pan/Surepass/save` без успешной записи `iti_pan_integration`: поле не заполняем.
+2. Ветка `confirmed = true`: поле не заполняем. Его позже ставит потребитель `client.pan-verify-log`.
 3. В `client.pan-verify-log` непустой `PanDetails.Pan`: `Contact.TSPanSource = DigiLocker`.
 4. `NO_DOCUMENT_FOUND`, пустой `pan`, техническая ошибка `docDetails` или нет consent: `Contact.TSPanSource = Kong`.
 
-### 6. [ClientService] `POST /client/digilocker/consent`
+### 5. [ClientService] `POST /client/digilocker/consent`
 
 Вызов `POST https://ind-verify.hyperverge.co/api/digilocker/docDetails` решается по записи `iti_pan_integration` текущей заявки.
 
@@ -281,7 +275,7 @@ HTTP 500 от `GET /api/v1/pan/Surepass/{pan}/details` мобильному пр
 
 `/eAadhaarDetails` от статуса PAN не зависит. Ошибка PAN не меняет HTTP-ответ `POST /client/digilocker/consent` и не останавливает шаг.
 
-### 7. [ClientService] разбор карточки PAN
+### 6. [ClientService] разбор карточки PAN
 
 Берём элемент `result.details[]` с `doc_type = pan`. Данные PAN есть, если `pan` не пустой.
 
@@ -296,7 +290,7 @@ HTTP 500 от `GET /api/v1/pan/Surepass/{pan}/details` мобильному пр
 
 `name` пишется в `Contact.Name` одной строкой. Повторно резать его на first, middle и last не нужно.
 
-### 8. [ClientService] статусы файла
+### 7. [ClientService] статусы файла
 
 Непустой `pan` означает, что PAN верифицирован. В `client.pan-file-upload` файл уходит только после скачивания. Бакет `pan-digilocker-documents`.
 
@@ -308,7 +302,7 @@ HTTP 500 от `GET /api/v1/pan/Surepass/{pan}/details` мобильному пр
 
 `ALL_FOUND` добавляется к `pan_status` рядом с `PAN_FOUND`, `PARTIAL_FAILURE`, `NO_DOCUMENT_FOUND`, `FAILED`, `PROVIDER_ERROR`. В `pan_verification` сохраняется `name`.
 
-### 9. Топик `client.pan-verify-log`
+### 8. Топик `client.pan-verify-log`
 
 Топик уже есть. Добавляются `PanDetails.Name` и `PanStatus`.
 
@@ -336,7 +330,7 @@ HTTP 500 от `GET /api/v1/pan/Surepass/{pan}/details` мобильному пр
 }
 ```
 
-### 10. [ClientService] запись в `Contact` из `client.pan-verify-log`
+### 9. [ClientService] запись в `Contact` из `client.pan-verify-log`
 
 `Contact` обновляет потребитель `client.pan-verify-log`.
 
@@ -350,9 +344,9 @@ HTTP 500 от `GET /api/v1/pan/Surepass/{pan}/details` мобильному пр
 
 `Contact.TSPanFirstName`, `Contact.TSPanMiddleName`, `Contact.TSPanLastName` этот потребитель не меняет.
 
-`ApplicationService` по тому же сообщению пишет `application.Pan` = `PanDetails.Pan`. До этого сообщения на ветке обхода поле пустое, потому что `in.*.client.panverification.done` ушёл без `pan`.
+`ApplicationService` по тому же сообщению пишет `application.Pan` = `PanDetails.Pan`. До этого сообщения на ветке `confirmed = true` поле пустое: `in.*.client.panverification.done` из `GET /api/v1/pan/Surepass/{pan}/details` ушёл без `pan`.
 
-### 11. Неуспех, `Contact.TSPanSource = Kong`
+### 10. Неуспех, `Contact.TSPanSource = Kong`
 
 `Contact.TSPanSource = Kong`. `Contact.TSID`, `Contact.TSBirthDate`, `Contact.Name`, `Contact.GenderId` и `application.Pan` не меняются, если выполняется любое условие:
 
@@ -365,13 +359,13 @@ HTTP 500 от `GET /api/v1/pan/Surepass/{pan}/details` мобильному пр
 
 ## Приёмка
 
-1. Экран ввода PAN тот же. `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details` вернул HTTP 200 с пустым телом или без полного набора `panNumber`, `panStatus`, имя, `gender`. Экран подтверждения не открывается.
-2. Surepass ответил HTTP 500. `GET /api/v1/pan/Surepass/{pan}/details` отвечает 500. `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details` отвечает 200 с пустым телом. Запись `iti_pan_integration` по заявке не создаётся, клиент не попадает в чёрный список.
-3. В ответе Surepass нет `pan_status`, `aadhaar_seeding_status` или `category`. `GET /api/v1/pan/Surepass/{pan}/details` отвечает 500. `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details` отвечает 200 и отдаёт только пришедшие поля, без `panStatus`. Запись `iti_pan_integration` по заявке не создаётся.
-4. Surepass ответил 200, `pan_status`, `aadhaar_seeding_status` и `category` есть. `GET /api/v1/pan/Surepass/{pan}/details` отвечает `GetPanDetailsResponseDto`, по заявке есть запись `iti_pan_integration`. Экран подтверждения и `POST /api/v1/pan/Surepass/save` работают как сейчас. `Contact.TSPanSource = Surepass`. `POST https://ind-verify.hyperverge.co/api/digilocker/docDetails` не вызывается при включённом `EnablePanVerification`.
-5. После пустого или неполного 200 мобильное приложение вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` только с `pan`. `POST /api/v1/pan/Surepass/save` отвечает успехом.
-6. На этом `POST /api/v1/pan/Surepass/save` `Contact` не меняется, `iti_pan_parsed` не создаётся, `iti_pan_integration` не создаётся.
-7. Новый клиент: `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanStarted` и `in.*.client.panverification.done` без `pan`. `PanVerification` закрыт, заявка в Aadhaar verification, шаг `PanDone`. `application.Pan` пустой.
+1. Экран ввода PAN тот же. `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details` вернул HTTP 200 с `confirmed = true`. Экран подтверждения не открывается, `POST /gatewayservice/clients/api/v1/pan/Surepass/save` не вызывается, мобильное приложение вызывает `nextStep`.
+2. Surepass ответил HTTP 500. `GET /api/v1/pan/Surepass/{pan}/details` до ответа 500 для нового клиента закрывает шаг и отвечает 500. `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details` отвечает 200 с телом `{ "confirmed": true }`. Запись `iti_pan_integration` по заявке не создаётся, клиент не попадает в чёрный список.
+3. `pan_status`, `aadhaar_seeding_status` или `category` не пришли или пустые. `GET /api/v1/pan/Surepass/{pan}/details` отвечает 500 и закрывает шаг так же. `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details` отвечает 200 с `confirmed = true` и только пришедшими полями, без `panStatus`. Запись `iti_pan_integration` по заявке не создаётся.
+4. Surepass ответил 200, `pan_status`, `aadhaar_seeding_status` и `category` непустые. `GET /api/v1/pan/Surepass/{pan}/details` отвечает `GetPanDetailsResponseDto` без `confirmed`, по заявке есть запись `iti_pan_integration`. Экран подтверждения и `POST /api/v1/pan/Surepass/save` работают как сейчас. `Contact.TSPanSource = Surepass`. `POST https://ind-verify.hyperverge.co/api/digilocker/docDetails` не вызывается при включённом `EnablePanVerification`.
+5. Повторное нажатие кнопки при том же ответе Surepass снова вызывает `GET /api/v1/pan/Surepass/{pan}/details`. `PanVerification` остаётся закрытым, заявка в Aadhaar verification, `application.Pan` пустой, `Contact` без изменений.
+6. `nextStep` вызывается после ответа с `confirmed = true` и шаг не двигает.
+7. Новый клиент на этой ветке: `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanStarted` и `in.*.client.panverification.done` без `pan` уходят из `GET /api/v1/pan/Surepass/{pan}/details`. `PanVerification` закрыт, заявка в Aadhaar verification, шаг `PanDone`. `application.Pan` пустой.
 8. Записи `iti_pan_integration` нет, `EnablePanVerification` включён. `POST /client/digilocker/consent` вызывает `POST https://ind-verify.hyperverge.co/api/digilocker/docDetails`. Оба файла лежат в `/contacts/{contactId}/documents/PanFile/{applicationId}.pdf` и `/contacts/{contactId}/documents/xmlPanFile/{applicationId}.xml`. Статус `ALL_FOUND`, `Contact.TSPanSource = DigiLocker`. При выключенном `EnablePanVerification` вызова нет.
 9. Пришёл только `result.details[].file` или только `result.details[].xmlPanFile`. Сохраняется один файл, статус `PAN_FOUND`, `Contact.TSPanSource = DigiLocker`.
 10. `pan` не пустой, файлов нет. S3 пустой, статус `PARTIAL_FAILURE`, `Contact.TSPanSource = DigiLocker`. Клиент идёт дальше.
