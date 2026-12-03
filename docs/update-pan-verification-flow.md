@@ -12,7 +12,7 @@
 flowchart TD
     pan["Ввод PAN"] --> surepass["Surepass"]
     surepass -->|"успех"| ok["Экран подтверждения<br/>PANsource = Surepass"]
-    surepass -->|"HTTP 5xx"| tech["Без экрана подтверждения<br/>save: PAN и surepassVerified = false<br/>Contact и PANsource не заполняем"]
+    surepass -->|"HTTP 500 или нет<br/>pan_status, aadhaar_seeding_status, category"| tech["Gateway отдаёт 200<br/>с пустым или неполным телом<br/>save: surepassVerified = false"]
     surepass -->|"отрицательный результат"| rej["Отказ"]
     ok --> std["Стандартный флоу"]
     tech --> dl["DigiLocker"]
@@ -106,10 +106,10 @@ client -> app: вводит номер PAN
 app -> gw: GET /pan/Surepass/{pan}/details
 gw -> cs: GET /api/v1/pan/Surepass/{pan}/details
 cs -> sp: запрос PAN
-sp --> cs: HTTP 5xx
+sp --> cs: HTTP 500\nили нет pan_status,\naadhaar_seeding_status, category
 cs -> cs: запись в PanSurpassLog\nоткат счётчика попыток
-cs --> gw: HTTP 500 TechnicalError\nбез полей PAN
-gw --> app: HTTP 500 TechnicalError
+cs --> gw: HTTP 500
+gw --> app: HTTP 200\nпустое тело или часть полей
 
 note over app
   экран подтверждения не показываем
@@ -174,8 +174,8 @@ app --> client: шаг продолжается
 
 Как читается схема.
 
-1. Клиент вводит номер на том же экране. Приложение запрашивает `details`, Surepass отвечает HTTP 5xx.
-2. Сырой ответ пишется в `PanSurpassLog`. Счётчик попыток для этого 5xx откатывается. Наружу уходит HTTP 500 `TechnicalError` без полей PAN.
+1. Клиент вводит номер на том же экране. Приложение запрашивает `details`. Surepass отвечает HTTP 500 либо в ответе нет `pan_status`, `aadhaar_seeding_status` или `category`.
+2. Сырой ответ пишется в `PanSurpassLog`. Счётчик попыток откатывается. ClientService отвечает Gateway HTTP 500. Мобильное приложение этот 500 не видит: Gateway отдаёт ему HTTP 200 с пустым телом или с теми полями, которые удалось разобрать.
 3. Экран подтверждения не открывается. Приложение сразу вызывает `save` с введённым номером и `surepassVerified: false`.
 4. `save` не ищет `iti_pan_parsed` и не обновляет `Contact`. Номер, дата рождения, имя, пол и `TSPanSource` запишутся позже из `client.pan-verify-log`.
 5. Новый клиент получает `PanStarted` и сообщение `panverification.done` без номера. Шаг `PanVerification` закрывается, заявка переходит в Aadhaar verification, фиксируется `PanDone`. `application.Pan` пока пустой.
@@ -185,34 +185,39 @@ app --> client: шаг продолжается
 9. `application.Pan` получает номер карточки, в том числе когда он отличается от номера, введённого на шаге PAN.
 10. Если номера нет, провайдер ответил ошибкой или consent на PAN не было, в контакт пишется только `TSPanSource = Kong`. Пустые поля карточки ничего не затирают.
 
-Ответы `details` 200, 400 и 404 на схеме нет: они остаются как сейчас.
+Ответы `details` 400 и 404 на схеме нет: они остаются как сейчас. Успешный 200 с полной карточкой тоже остаётся прежним и на схему обхода не попал.
 
 ### 1. Экран
 
-Поля и ввод номера PAN остаются. Экран подтверждения после HTTP 500 не показываем: мобильное приложение сразу вызывает `save` и открывает шаг DigiLocker.
+Поля и ввод номера PAN остаются. Если Gateway вернул HTTP 200 с пустым телом или без полного набора полей карточки, экран подтверждения не показываем: мобильное приложение сразу вызывает `save` и открывает шаг DigiLocker.
+
+Полный набор для экрана подтверждения: номер, статус, имя и пол. Пустого поля среди них быть не должно.
 
 ### 2. [ClientService] `GET /api/v1/pan/Surepass/{pan}/details`
 
-Если Surepass ответил HTTP 5xx, метод отвечает **HTTP 500**.
+Метод отвечает **HTTP 500**, если выполняется любое из условий:
 
-Тело — обычная ошибка сервиса, без полей деталей PAN (`panNumber`, `panStatus`, `firstName`, `middleName`, `lastName`, `gender`, `nameOnCard`):
-
-```json
-{
-  "errorCode": "TechnicalError",
-  "errorMessage": "Surepass technical error"
-}
-```
+1. Surepass в рамках этого GET ответил HTTP 500.
+2. В ответе Surepass не пришло `pan_status`, `aadhaar_seeding_status` или `category`. Достаточно отсутствия одного поля.
 
 Сырой ответ вендора наружу не кладём. Его, как и сейчас, пишем в лог `PanSurpassLog`.
 
-Такой 500 не увеличивает счётчик неуспешных попыток PAN и не приводит к чёрному списку. Сейчас попытка списывается до вызова вендора, для 5xx это списание нужно откатить.
+Такой 500 не увеличивает счётчик неуспешных попыток PAN и не приводит к чёрному списку. Сейчас попытка списывается до вызова вендора, для этих двух случаев списание нужно откатить.
 
-Остальные ответы метода не меняются: 200 с деталями, 400 на `pan_status = N` и title `M/s`, 404 на пустой или неразобранный ответ.
+Остальные ответы метода не меняются: 200 с полной карточкой, 400 на `pan_status = N` и title `M/s`, 404 на пустой или неразобранный ответ. Пришедшее поле с неверным значением — не этот случай: его по-прежнему отклоняем как сейчас.
+
+#### [GatewayService] `GET /gatewayservice/clients/api/v1/pan/Surepass/{pan}/details`
+
+500 от ClientService на этот GET мобильному приложению не отдаём. Gateway отвечает **HTTP 200**.
+
+1. Surepass ответил HTTP 500, разобрать нечего. Тело ответа пустое.
+2. Ответ разобран, но нет `pan_status`, `aadhaar_seeding_status` или `category`. В тело попадают только те поля карточки, которые пришли: `panNumber`, `panStatus`, `firstName`, `middleName`, `lastName`, `gender`, `nameOnCard`. Непришедшие поля не подставляем.
+
+Это не успешный `GetPanDetailsResponseDto`. 400 и 404 Gateway проксирует как сейчас.
 
 ### 3. [GatewayService] `POST /gatewayservice/clients/api/v1/pan/Surepass/save`
 
-На HTTP 500 с `errorCode = TechnicalError` приложение не показывает экран подтверждения и сразу вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` с номером из поля и признаком, что проверку Surepass надо пропустить:
+На HTTP 200 с пустым телом или без полного набора полей приложение не показывает экран подтверждения и сразу вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` с номером из поля и признаком, что проверку Surepass надо пропустить:
 
 ```json
 {
@@ -364,7 +369,7 @@ Aadhaar на этом шаге обрабатывается как сейчас 
 
 `TSPanFirstName`, `TSPanMiddleName` и `TSPanLastName` этот потребитель не меняет.
 
-Номер, который клиент ввёл на шаге PAN, после HTTP 500 не лежит ни в `Contact.TSID`, ни в `application.Pan`. Для сравнения берётся номер из последнего `GET /api/v1/pan/Surepass/{pan}/details` этого контакта.
+Номер, который клиент ввёл на шаге PAN, после обхода Surepass не лежит ни в `Contact.TSID`, ни в `application.Pan`. Для сравнения берётся номер из последнего `GET /api/v1/pan/Surepass/{pan}/details` этого контакта.
 
 Если номер карточки другой, в `TSID` и в `application.Pan` остаётся номер DigiLocker. Вместе с ним записываются дата рождения, `Name` и `GenderId` из этой карточки. Если номера совпадают, запись та же: оба поля получают этот номер, потому что до DigiLocker они пустые.
 
@@ -383,18 +388,19 @@ Aadhaar на этом шаге обрабатывается как сейчас 
 
 ## Приёмка
 
-1. Экран ввода PAN тот же. После HTTP 500 экран подтверждения с Name, Gender и PAN ID не открывается, следующим открывается DigiLocker.
-2. Surepass ответил HTTP 5xx. `GET /api/v1/pan/Surepass/{pan}/details` отвечает 500 и `TechnicalError`, без полей деталей PAN. Попытка PAN не списана, клиент не попадает в чёрный список.
-3. Surepass ответил 200 с валидным PAN. Ответ `details`, экран подтверждения и `save` работают как сейчас. После `save` у контакта `TSPanSource = Surepass`, в `iti_pan_integration` этого прохождения `surepass_verified = true`. На consent вызов `docDetails` не уходит, даже если `EnablePanVerification` включён.
-4. Мобильное приложение после 500 вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` с введённым PAN и `surepassVerified: false`, без имени отца и даты рождения. Метод отвечает успехом.
-5. На этом `save` `Contact` не меняется и строка `iti_pan_parsed` не создаётся. В `iti_pan_integration` этого прохождения `surepass_verified = false`.
-6. Для нового клиента уходят `PanStarted` и сообщение `panverification.done` без номера, с `surepassVerified: false`. Шаг `PanVerification` закрывается, заявка переходит в Aadhaar verification, фиксируется `PanDone`. `application.Pan` до DigiLocker остаётся прежним.
-7. Surepass не подтвердил PAN, `surepass_verified = false`, `EnablePanVerification` включён. Consent запрашивает карточку. Оба файла скачиваются в свои пути S3, статус `ALL_FOUND`, `TSPanSource = DigiLocker`. При выключенном `EnablePanVerification` вызова `docDetails` нет.
-8. Пришёл только pdf или только xml. Сохраняется один файл, статус `PAN_FOUND`, `TSPanSource = DigiLocker`.
-9. Номер PAN есть, файлов нет. S3 пустой, статус `PARTIAL_FAILURE`, `TSPanSource = DigiLocker`. Клиент не видит ошибку и идёт дальше.
-10. Ссылку на файл скачать не удалось, номер PAN в карточке есть. Статус `FAILED`, `TSPanSource = DigiLocker`, `TSID` записан.
-11. Из сообщения топика в контакт попали `TSID`, непустые `TSBirthDate` и `Name`, `GenderId` по `M`/`F`. Имя отца осталось пустым. `TSPanFirstName`, `TSPanMiddleName` и `TSPanLastName` остались теми, что записал `IN-9822`.
-12. В `client.pan-verify-log` есть `PanDetails.Name`. Пустое имя в сообщении не очищает `Contact.Name`.
-13. Номер карточки отличается от номера последнего `details`. `TSID` и `application.Pan` равны номеру карточки.
-14. `NO_DOC_FOUND`, пустой `pan`, техническая ошибка и отсутствие consent дают `TSPanSource = Kong`. `TSID`, дата рождения, `Name`, `GenderId` и `application.Pan` не меняются.
-15. Ошибка PAN не меняет HTTP-ответ consent по Aadhaar и не останавливает шаг.
+1. Экран ввода PAN тот же. На HTTP 200 с пустым телом или без номера, статуса, имени и пола экран подтверждения не открывается, следующим открывается DigiLocker.
+2. Surepass ответил HTTP 500. ClientService отвечает Gateway 500. Мобильное приложение получает HTTP 200 с пустым телом. Попытка PAN не списана, клиент не попадает в чёрный список.
+3. В ответе Surepass нет `pan_status`, `aadhaar_seeding_status` или `category`. ClientService отвечает 500. Gateway отвечает 200 и отдаёт только пришедшие поля карточки. Попытка PAN не списана.
+4. Surepass ответил 200 с валидным PAN и всеми тремя полями. Ответ `details`, экран подтверждения и `save` работают как сейчас. После `save` у контакта `TSPanSource = Surepass`, в `iti_pan_integration` этого прохождения `surepass_verified = true`. На consent вызов `docDetails` не уходит, даже если `EnablePanVerification` включён.
+5. Мобильное приложение после пустого или неполного 200 вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` с введённым PAN и `surepassVerified: false`, без имени отца и даты рождения. Метод отвечает успехом.
+6. На этом `save` `Contact` не меняется и строка `iti_pan_parsed` не создаётся. В `iti_pan_integration` этого прохождения `surepass_verified = false`.
+7. Для нового клиента уходят `PanStarted` и сообщение `panverification.done` без номера, с `surepassVerified: false`. Шаг `PanVerification` закрывается, заявка переходит в Aadhaar verification, фиксируется `PanDone`. `application.Pan` до DigiLocker остаётся прежним.
+8. Surepass не подтвердил PAN, `surepass_verified = false`, `EnablePanVerification` включён. Consent запрашивает карточку. Оба файла скачиваются в свои пути S3, статус `ALL_FOUND`, `TSPanSource = DigiLocker`. При выключенном `EnablePanVerification` вызова `docDetails` нет.
+9. Пришёл только pdf или только xml. Сохраняется один файл, статус `PAN_FOUND`, `TSPanSource = DigiLocker`.
+10. Номер PAN есть, файлов нет. S3 пустой, статус `PARTIAL_FAILURE`, `TSPanSource = DigiLocker`. Клиент не видит ошибку и идёт дальше.
+11. Ссылку на файл скачать не удалось, номер PAN в карточке есть. Статус `FAILED`, `TSPanSource = DigiLocker`, `TSID` записан.
+12. Из сообщения топика в контакт попали `TSID`, непустые `TSBirthDate` и `Name`, `GenderId` по `M`/`F`. Имя отца осталось пустым. `TSPanFirstName`, `TSPanMiddleName` и `TSPanLastName` остались теми, что записал `IN-9822`.
+13. В `client.pan-verify-log` есть `PanDetails.Name`. Пустое имя в сообщении не очищает `Contact.Name`.
+14. Номер карточки отличается от номера последнего `details`. `TSID` и `application.Pan` равны номеру карточки.
+15. `NO_DOC_FOUND`, пустой `pan`, техническая ошибка и отсутствие consent дают `TSPanSource = Kong`. `TSID`, дата рождения, `Name`, `GenderId` и `application.Pan` не меняются.
+16. Ошибка PAN не меняет HTTP-ответ consent по Aadhaar и не останавливает шаг.
