@@ -225,9 +225,16 @@ app --> client: шаг продолжается
 
 ### 4. [ClientService] `POST /api/v1/pan/Surepass/save`
 
-В контракт тела добавляется `surepassVerified`. Сейчас этого параметра нет.
+Контракт тела:
 
-`fatherFirstName`, `fatherLastName`, `fatherMiddleName` и `dob` становятся необязательными. `pan` остаётся обязательным. Без `surepassVerified` или со значением `true` эти четыре поля обязательны, как сейчас.
+| Параметр | Обязательность | Тип | Описание |
+| --- | --- | --- | --- |
+| `pan` | да | string | Номер PAN, который клиент ввёл на экране |
+| `surepassVerified` | нет | bool | Новый параметр, сейчас в контракте его нет. `false` — проверка Surepass не пройдена, карточку не ищем. Не передан или `true` — обычное сохранение |
+| `fatherFirstName` | да, если `surepassVerified` не передан или `true` | string | Имя отца. При `surepassVerified: false` можно не передавать |
+| `fatherLastName` | да, если `surepassVerified` не передан или `true` | string | Фамилия отца. При `surepassVerified: false` можно не передавать |
+| `fatherMiddleName` | нет | string | Отчество отца. И сейчас необязательное |
+| `dob` | да, если `surepassVerified` не передан или `true` | string | Дата рождения. При `surepassVerified: false` можно не передавать |
 
 ```json
 {
@@ -247,12 +254,12 @@ app --> client: шаг продолжается
     1. `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanStarted`.
     2. Сообщение в `in.*.client.panverification.done` без номера PAN:
 
-```json
-{
-  "contactId": "...",
-  "surepassVerified": false
-}
-```
+    ```json
+    {
+      "contactId": "...",
+      "surepassVerified": false
+    }
+    ```
 
 7. Номер из тела `save` в топик и в `application.Pan` не кладёт. `ClientRegistrationConsumer` закрывает `PanVerification`, переводит заявку в Aadhaar verification и вызывает `CompleteStep` со шагом `PanDone`. Номер заявки запишется из карточки DigiLocker.
 8. Для клиента, который не новый, `PanStarted` и топик не вызывает. Так устроен текущий успешный `save`.
