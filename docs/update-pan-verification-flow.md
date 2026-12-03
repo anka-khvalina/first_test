@@ -236,16 +236,16 @@ app --> client: шаг продолжается
 }
 ```
 
-Метод принимает вызов в любом случае. Ветка без карточки Surepass включается по `surepassVerified: false`.
+Метод принимает вызов в любом случае. При `surepassVerified: false` делает следующее.
 
-Если `surepassVerified: false`, не ищем `iti_pan_parsed` и не создаём его. `Contact` на этом вызове не обновляем: номер, дата рождения, `Name`, `GenderId` и `TSPanSource` пишет потребитель `client.pan-verify-log`, это пункт 10. Части имени пишет `IN-9822` из имени Aadhaar. Имя отца в этом требовании не заполняется.
-
-Сейчас `save` до смены шага не доходит, если нет подтверждённого `iti_pan_parsed`: сразу 400 «No confirmed pan found for current client». На ветке `surepassVerified: false` этой проверки нет, шаг закрывается без строки `iti_pan_parsed`.
-
-Для нового клиента метод на этой ветке делает только смену шага:
-
-1. `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanStarted`.
-2. Сообщение в `in.*.client.panverification.done` без номера:
+1. `iti_pan_parsed` не ищет и не создаёт. Сейчас без этой строки `save` отвечает 400 «No confirmed pan found for current client» и шаг не закрывает. На этой ветке такой проверки нет.
+2. `Contact` не обновляет.
+3. Номер, дату рождения, `Name`, `GenderId` и `TSPanSource` позже пишет потребитель `client.pan-verify-log`. Это пункт 10.
+4. `TSPanFirstName`, `TSPanMiddleName` и `TSPanLastName` пишет [IN-9822](https://infinto.atlassian.net/wiki/spaces/ITA/pages/4324163884/IN-9822+Update+Data+Validation+Logic+on+the+PAN+Verification+Page) из имени Aadhaar.
+5. Имя отца не заполняет.
+6. Для нового клиента закрывает только шаг:
+    1. `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanStarted`.
+    2. Сообщение в `in.*.client.panverification.done` без номера PAN:
 
 ```json
 {
@@ -254,9 +254,8 @@ app --> client: шаг продолжается
 }
 ```
 
-Номер из тела `save` в топик не кладётся и в заявку не пишется. `ClientRegistrationConsumer` закрывает `PanVerification`, переводит заявку в Aadhaar verification и вызывает `CompleteStep` со шагом `PanDone`. `application.Pan` не меняет. Номер туда запишется из карточки DigiLocker.
-
-Для клиента, который не новый, `PanStarted` и топик не вызываются. Так устроен текущий успешный `save`.
+7. Номер из тела `save` в топик и в `application.Pan` не кладёт. `ClientRegistrationConsumer` закрывает `PanVerification`, переводит заявку в Aadhaar verification и вызывает `CompleteStep` со шагом `PanDone`. Номер заявки запишется из карточки DigiLocker.
+8. Для клиента, который не новый, `PanStarted` и топик не вызывает. Так устроен текущий успешный `save`.
 
 ### 5. `Contact.TSPanSource`
 
