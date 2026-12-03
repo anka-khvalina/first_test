@@ -6,13 +6,16 @@
 
 ## Как сейчас
 
-`GET /api/v1/pan/Surepass/{pan}/details` не отдаёт наружу HTTP 500 вендора. `SurepassService.GetPanDetails` считает любой неуспешный HTTP неуспехом, а `SurepassController` отвечает **404** `PanDetailsAreNotFound`, «There is no valid Pan response». Тело с деталями PAN при этом не возвращается.
-
-Успешный ответ — 200 и `GetPanDetailsResponseDto`: номер, статус, имя, пол, `nameOnCard`. Мобильное приложение показывает экран подтверждения (Name, Gender, PAN ID, кнопка OK).
-
-`POST /api/v1/pan/Surepass/save` требует подтверждённую запись `iti_pan_parsed` и в теле обязательны `pan`, `fatherFirstName`, `fatherLastName`, `dob`. Метод пишет в `Contact` номер и имя из разбора, имя отца и дату рождения из тела. Для нового клиента вызывает `CompleteStep` со шагом `PanStarted` и публикует `in.*.client.panverification.done`.
-
-Потребитель этого топика закрывает шаг `PanVerification`, пишет введённый PAN в заявку, переводит заявку в Aadhaar verification и вызывает `CompleteStep` со шагом `PanDone`.
+1. Клиент вводит номер PAN на текущем экране. Состав экрана не меняется.
+2. Мобильное приложение вызывает `GET /api/v1/pan/Surepass/{pan}/details`.
+3. Если Surepass ответил HTTP 5xx, наружу этот статус не отдаётся. `SurepassService.GetPanDetails` считает любой неуспешный HTTP неуспехом, а `SurepassController` отвечает **404** `PanDetailsAreNotFound`, «There is no valid Pan response». Полей деталей PAN в этом ответе нет. Попытка к этому моменту уже списана.
+4. Если ответ Surepass разобран успешно, метод отвечает 200 и `GetPanDetailsResponseDto`: номер, статус, имя, пол, `nameOnCard`.
+5. На ответе 200 мобильное приложение показывает экран подтверждения: Name, Gender, PAN ID и кнопка OK.
+6. После подтверждения мобильное приложение вызывает `POST /api/v1/pan/Surepass/save`. Обязательны `pan`, `fatherFirstName`, `fatherLastName` и `dob`. Без подтверждённой строки `iti_pan_parsed` метод отвечает 400.
+7. `save` пишет в `Contact` номер и имя из `iti_pan_parsed`, имя отца и дату рождения из тела запроса.
+8. Для нового клиента `save` вызывает `CompleteStep/{contactId}/PanStarted` и публикует `in.*.client.panverification.done` с `contactId` и `pan`.
+9. Потребитель топика закрывает шаг `PanVerification`, пишет PAN в заявку, переводит заявку в Aadhaar verification и вызывает `CompleteStep` со шагом `PanDone`.
+10. Поля `TSPanSource` в `Contact` нет.
 
 ## Что делаем
 
