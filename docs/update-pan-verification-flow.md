@@ -12,7 +12,7 @@
 flowchart TD
     pan["Ввод PAN"] --> surepass["Surepass"]
     surepass -->|"успех"| ok["Экран подтверждения<br/>PANsource = Surepass"]
-    surepass -->|"HTTP 500 или нет<br/>pan_status, aadhaar_seeding_status, category"| tech["Gateway отдаёт 200<br/>с пустым или неполным телом<br/>save: surepassVerified = false"]
+    surepass -->|"HTTP 500 или нет<br/>pan_status, aadhaar_seeding_status, category"| tech["Gateway отдаёт 200<br/>с пустым или неполным телом<br/>save без записи iti_pan_integration"]
     surepass -->|"отрицательный результат"| rej["Отказ"]
     ok --> std["Стандартный флоу"]
     tech --> dl["DigiLocker"]
@@ -115,14 +115,14 @@ note over app
   экран подтверждения не показываем
 end note
 
-app -> gw: POST /pan/Surepass/save\npan, surepassVerified = false
+app -> gw: POST /pan/Surepass/save\nтолько pan
 gw -> cs: POST /api/v1/pan/Surepass/save
 cs -> cs: iti_pan_parsed не ищем и не создаём
 note over crm: Contact не обновляем
 
 alt новый клиент
   cs -> aps: CompleteStep, шаг PanStarted
-  cs -> done: contactId, surepassVerified = false\nбез номера PAN
+  cs -> done: contactId\nбез номера PAN
   done -> aps: сообщение
   aps -> aps: закрыть PanVerification\nAadhaar verification, InProgress\nCompleteStep, шаг PanDone
   note over aps: application.Pan не меняем
@@ -176,7 +176,7 @@ app --> client: шаг продолжается
 
 1. Клиент вводит номер на том же экране. Приложение запрашивает `details`. Surepass отвечает HTTP 500 либо в ответе нет `pan_status`, `aadhaar_seeding_status` или `category`.
 2. Сырой ответ пишется в `PanSurpassLog`. Счётчик попыток откатывается. ClientService отвечает Gateway HTTP 500. Мобильное приложение этот 500 не видит: Gateway отдаёт ему HTTP 200 с пустым телом или с теми полями, которые удалось разобрать.
-3. Экран подтверждения не открывается. Приложение сразу вызывает `save` с введённым номером и `surepassVerified: false`.
+3. Экран подтверждения не открывается. Приложение сразу вызывает `save` только с введённым номером. Записи `iti_pan_integration` по заявке нет, поэтому `save` идёт по ветке неуспеха Surepass.
 4. `save` не ищет `iti_pan_parsed` и не обновляет `Contact`. Номер, дата рождения, имя, пол и `TSPanSource` запишутся позже из `client.pan-verify-log`.
 5. Новый клиент получает `PanStarted` и сообщение `panverification.done` без номера. Шаг `PanVerification` закрывается, заявка переходит в Aadhaar verification, фиксируется `PanDone`. `application.Pan` пока пустой.
 6. На подтверждении DigiLocker карточка PAN запрашивается, если функциональность включена и по этой заявке нет записи `iti_pan_integration`. После успешного Surepass запись есть, `docDetails` не вызывается.
@@ -217,16 +217,15 @@ app --> client: шаг продолжается
 
 ### 3. [GatewayService] `POST /gatewayservice/clients/api/v1/pan/Surepass/save`
 
-На HTTP 200 с пустым телом или без полного набора полей приложение не показывает экран подтверждения и сразу вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` с номером из поля и признаком, что проверку Surepass надо пропустить:
+На HTTP 200 с пустым телом или без полного набора полей приложение не показывает экран подтверждения и сразу вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` с номером из поля:
 
 ```json
 {
-  "pan": "TESTQ1234Q",
-  "surepassVerified": false
+  "pan": "TESTQ1234Q"
 }
 ```
 
-`fatherFirstName`, `fatherLastName`, `fatherMiddleName` и `dob` в этом вызове необязательны. Для обычного сохранения, без этого признака, они остаются обязательными, как сейчас.
+`fatherFirstName`, `fatherLastName`, `fatherMiddleName` и `dob` в этом вызове необязательны. Для обычного сохранения, когда по заявке уже есть запись `iti_pan_integration`, они остаются обязательными, как сейчас.
 
 ### 4. [ClientService] `POST /api/v1/pan/Surepass/save`
 
@@ -235,27 +234,22 @@ app --> client: шаг продолжается
 | Параметр | Обязательность | Тип | Описание |
 | --- | --- | --- | --- |
 | `pan` | да | string | Номер PAN, который клиент ввёл на экране |
-| `surepassVerified` | нет | bool | Новый параметр, сейчас в контракте его нет. `false` — проверка Surepass не пройдена, карточку не ищем. Не передан или `true` — обычное сохранение |
-| `fatherFirstName` | да, если `surepassVerified` не передан или `true` | string | Имя отца. При `surepassVerified: false` можно не передавать |
-| `fatherLastName` | да, если `surepassVerified` не передан или `true` | string | Фамилия отца. При `surepassVerified: false` можно не передавать |
+| `fatherFirstName` | да, если по заявке есть запись `iti_pan_integration` | string | Имя отца. Если записи нет, можно не передавать |
+| `fatherLastName` | да, если по заявке есть запись `iti_pan_integration` | string | Фамилия отца. Если записи нет, можно не передавать |
 | `fatherMiddleName` | нет | string | Отчество отца. И сейчас необязательное |
-| `dob` | да, если `surepassVerified` не передан или `true` | string | Дата рождения. При `surepassVerified: false` можно не передавать |
+| `dob` | да, если по заявке есть запись `iti_pan_integration` | string | Дата рождения. Если записи нет, можно не передавать |
 
 ```json
 {
-  "pan": "TESTQ1234Q",
-  "surepassVerified": false
+  "pan": "TESTQ1234Q"
 }
 ```
 
-Метод принимает вызов в любом случае.
+Метод принимает вызов в любом случае и смотрит, есть ли запись `iti_pan_integration` по текущей заявке.
 
-Обычный `save`, когда `surepassVerified` не передан или равен `true`:
+Запись есть. Это успешный `details`. Сохранение идёт как сейчас: ищем `iti_pan_parsed`, пишем контакт. На consent `docDetails` не вызывается.
 
-1. Сохранение идёт как сейчас.
-2. Запись `iti_pan_integration` по этой заявке уже есть: её создал успешный `details`. На consent из-за этой записи `docDetails` не вызывается, данные Surepass не перезаписываются. Условие вызова — в пункте 6.
-
-При `surepassVerified: false` метод делает следующее.
+Записи нет. Surepass не подтвердил PAN, и метод делает следующее.
 
 1. `iti_pan_parsed` не ищет и не создаёт. Сейчас без этой строки `save` отвечает 400 «No confirmed pan found for current client» и шаг не закрывает. На этой ветке такой проверки нет.
 2. `Contact` не обновляет.
@@ -268,8 +262,7 @@ app --> client: шаг продолжается
 
     ```json
     {
-      "contactId": "...",
-      "surepassVerified": false
+      "contactId": "..."
     }
     ```
 
@@ -280,8 +273,8 @@ app --> client: шаг продолжается
 
 В CRM `Contact` добавляем поле `TSPanSource`. Значения: `Surepass`, `DigiLocker`, `Kong`.
 
-- Обычный успешный `save`, без признака пропуска: `TSPanSource = Surepass`.
-- `save` с `surepassVerified: false`: поле не заполняем. Записи `iti_pan_integration` по заявке нет, её не создаём и на `save`.
+- Обычный успешный `save`, когда по заявке есть запись `iti_pan_integration`: `TSPanSource = Surepass`.
+- `save` без записи `iti_pan_integration` по заявке: поле не заполняем. На `save` эту запись тоже не создаём.
 - Карточка DigiLocker с непустым номером: `TSPanSource = DigiLocker`.
 - Данных PAN нет, техническая ошибка или нет consent: `TSPanSource = Kong`.
 
@@ -393,9 +386,9 @@ Aadhaar на этом шаге обрабатывается как сейчас 
 2. Surepass ответил HTTP 500. ClientService отвечает Gateway 500. Мобильное приложение получает HTTP 200 с пустым телом. Запись `iti_pan_integration` по заявке не создаётся, клиент не попадает в чёрный список.
 3. В ответе Surepass нет `pan_status`, `aadhaar_seeding_status` или `category`. ClientService отвечает 500. Gateway отвечает 200 и отдаёт только пришедшие поля карточки. Запись `iti_pan_integration` по заявке не создаётся.
 4. Surepass ответил 200 с валидным PAN и всеми тремя полями. Ответ `details`, экран подтверждения и `save` работают как сейчас. По заявке есть запись `iti_pan_integration`. После `save` у контакта `TSPanSource = Surepass`. На consent вызов `docDetails` не уходит, даже если `EnablePanVerification` включён.
-5. Мобильное приложение после пустого или неполного 200 вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` с введённым PAN и `surepassVerified: false`, без имени отца и даты рождения. Метод отвечает успехом.
+5. Мобильное приложение после пустого или неполного 200 вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` только с введённым PAN, без имени отца и даты рождения. Записи `iti_pan_integration` нет, метод отвечает успехом.
 6. На этом `save` `Contact` не меняется, строка `iti_pan_parsed` не создаётся. Записи `iti_pan_integration` по заявке нет.
-7. Для нового клиента уходят `PanStarted` и сообщение `panverification.done` без номера, с `surepassVerified: false`. Шаг `PanVerification` закрывается, заявка переходит в Aadhaar verification, фиксируется `PanDone`. `application.Pan` до DigiLocker остаётся прежним.
+7. Для нового клиента уходят `PanStarted` и сообщение `panverification.done` без номера. Шаг `PanVerification` закрывается, заявка переходит в Aadhaar verification, фиксируется `PanDone`. `application.Pan` до DigiLocker остаётся прежним.
 8. Surepass не подтвердил PAN, записи `iti_pan_integration` по заявке нет, `EnablePanVerification` включён. Consent запрашивает карточку. Оба файла скачиваются в свои пути S3, статус `ALL_FOUND`, `TSPanSource = DigiLocker`. При выключенном `EnablePanVerification` вызова `docDetails` нет.
 9. Пришёл только pdf или только xml. Сохраняется один файл, статус `PAN_FOUND`, `TSPanSource = DigiLocker`.
 10. Номер PAN есть, файлов нет. S3 пустой, статус `PARTIAL_FAILURE`, `TSPanSource = DigiLocker`. Клиент не видит ошибку и идёт дальше.
