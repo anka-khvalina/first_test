@@ -56,6 +56,74 @@ flowchart TD
 
 ## Что делаем
 
+### Новый флоу
+
+```plantuml
+@startuml
+title Техническая ошибка Surepass: новый флоу
+
+actor "Клиент" as client
+participant "Мобильное\nприложение" as app
+participant "GatewayService" as gw
+participant "ClientService" as cs
+participant "Surepass" as sp
+participant "ApplicationService" as aps
+database "CRM Contact" as crm
+queue "in.*.client.panverification.done" as kafka
+
+client -> app: вводит номер PAN
+app -> gw: GET /pan/Surepass/{pan}/details
+gw -> cs: GET /api/v1/pan/Surepass/{pan}/details
+cs -> sp: запрос PAN
+sp --> cs: HTTP 5xx
+cs -> cs: запись в PanSurpassLog\nоткат счётчика попыток
+cs --> gw: HTTP 500\nerrorCode = TechnicalError\nбез полей PAN
+gw --> app: HTTP 500 TechnicalError
+
+note over app
+  экран подтверждения не показываем
+end note
+
+app -> gw: POST /pan/Surepass/save\npan, surepassVerified = false
+gw -> cs: POST /api/v1/pan/Surepass/save
+
+cs -> cs: iti_pan_parsed не ищем и не создаём
+note over crm
+  не пишем TSID, части имени,
+  имя отца, TSBirthDate, Name,
+  GenderId и TSPanSource
+end note
+
+alt новый клиент
+  cs -> aps: POST /Registration/CompleteStep/{contactId}\nшаг PanStarted
+  cs -> kafka: contactId, surepassVerified = false\nбез номера PAN
+  kafka -> aps: сообщение
+  aps -> aps: закрыть шаг PanVerification
+  note over aps: application.Pan не меняем
+  aps -> aps: заявка в Aadhaar verification,\nсостояние InProgress
+  aps -> aps: POST /Registration/CompleteStep/{contactId}\nшаг PanDone
+else клиент не новый
+  note over cs: PanStarted и топик не вызываем
+end
+
+app --> client: открываем шаг DigiLocker
+@enduml
+```
+
+Как читается схема, сверху вниз.
+
+1. Клиент вводит номер на том же экране. Приложение запрашивает `details`, шлюз передаёт вызов дальше, Surepass отвечает HTTP 5xx.
+2. Сырой ответ пишется в `PanSurpassLog`. Счётчик неуспешных попыток для этого 5xx откатывается, в чёрный список клиент не попадает. Наружу уходит HTTP 500 с `errorCode = TechnicalError` и без полей деталей PAN.
+3. Экран подтверждения с Name, Gender и PAN ID не открывается.
+4. Приложение сразу вызывает `save` с номером из поля и `surepassVerified: false`. Имя отца и дата рождения в этом вызове не обязательны.
+5. `save` принимает такое тело в любом случае. Строку `iti_pan_parsed` не ищет и не создаёт. В `Contact` не пишет `TSID`, части имени, имя отца, дату рождения, `Name`, `GenderId` и `TSPanSource`.
+6. Для нового клиента дальше только смена шага: `PanStarted`, затем сообщение в `in.*.client.panverification.done` с контактом и `surepassVerified: false`. Номера PAN в сообщении нет, поэтому `application.Pan` обновить нельзя и консьюмер его не меняет.
+7. Консьюмер закрывает `PanVerification`, переводит заявку в Aadhaar verification со состоянием `InProgress` и фиксирует `PanDone`.
+8. Для клиента, который не новый, `PanStarted` и топик не вызываются. Так устроен и текущий успешный `save`.
+9. Приложение открывает шаг DigiLocker. Что на нём происходит с PAN, схема не показывает: это следующая итерация.
+
+Ответы 200, 400 и 404 у `details` на схеме нет: они остаются как сейчас и описаны в пунктах ниже.
+
 ### 1. Экран
 
 Поля и ввод номера PAN остаются. Экран подтверждения после ответа Surepass на этом сценарии не показываем: мобильное приложение сразу открывает шаг DigiLocker.
