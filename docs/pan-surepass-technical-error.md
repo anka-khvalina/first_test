@@ -207,7 +207,7 @@ app --> client: открываем шаг DigiLocker
 
 ## Вне этой итерации
 
-`POST /client/digilocker/consent` и вызов HyperVerge `POST /digilocker/docDetails`, разбор PAN-файла, сравнение номера PAN и запись имени из DigiLocker. Флаг `EnablePanVerification` пока не включаем.
+Разбор PAN из DigiLocker и запись в `Contact` описаны отдельно: [PAN из DigiLocker](pan-digilocker-verification.md).
 
 ## Приёмка
 
