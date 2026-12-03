@@ -227,9 +227,20 @@ app --> client: шаг продолжается
 
 `fatherFirstName`, `fatherLastName`, `fatherMiddleName` и `dob` в этом вызове необязательны. Для обычного сохранения, без этого признака, они остаются обязательными, как сейчас.
 
-### 4. [ClientService] `POST /api/v1/pan/Surepass/save` с `surepassVerified: false`
+### 4. [ClientService] `POST /api/v1/pan/Surepass/save`
 
-Метод принимает вызов в любом случае. Обработка идёт по параметрам тела: номер PAN и `"surepassVerified": false`.
+В контракт тела добавляется `surepassVerified`. Сейчас этого параметра нет.
+
+`fatherFirstName`, `fatherLastName`, `fatherMiddleName` и `dob` становятся необязательными. `pan` остаётся обязательным. Без `surepassVerified` или со значением `true` эти четыре поля обязательны, как сейчас.
+
+```json
+{
+  "pan": "TESTQ1234Q",
+  "surepassVerified": false
+}
+```
+
+Метод принимает вызов в любом случае. Ветка без карточки Surepass включается по `surepassVerified: false`.
 
 Если `surepassVerified: false`, не ищем `iti_pan_parsed` и не создаём его. В `Contact` на этом шаге ничего из списка ниже не пишем:
 
