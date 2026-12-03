@@ -64,9 +64,9 @@
 
 ### 4. [ClientService] `POST /api/v1/pan/Surepass/save` с `surepassVerified: false`
 
-Метод принимает вызов только если последний `details` этого клиента завершился ответом 500 из пункта 2. Иначе отвечает 400 и шаг не закрывает.
+Метод принимает вызов в любом случае. Обработка идёт по параметрам тела: номер PAN и `"surepassVerified": false`.
 
-На этом пути не ищем `iti_pan_parsed` и не создаём его. В `Contact` ничего из списка ниже не пишем. Эти данные появятся на следующем шаге:
+Если `surepassVerified: false`, не ищем `iti_pan_parsed` и не создаём его. В `Contact` ничего из списка ниже не пишем. Эти данные появятся на следующем шаге:
 
 - `TSID`
 - `TSPanFirstName`, `TSPanMiddleName`, `TSPanLastName`
@@ -75,9 +75,9 @@
 - `Name`
 - `GenderId`
 
-Сейчас `save` до смены шага не доходит, если нет подтверждённого `iti_pan_parsed`: сразу 400 «No confirmed pan found for current client». После 500 такой строки нет, поэтому текущий `save` шаг не двигает.
+Сейчас `save` до смены шага не доходит, если нет подтверждённого `iti_pan_parsed`: сразу 400 «No confirmed pan found for current client». На ветке `surepassVerified: false` этой проверки нет, шаг закрывается без строки `iti_pan_parsed`.
 
-На новом пути, после проверки признака, метод для нового клиента делает только смену шага:
+Для нового клиента метод на этой ветке делает только смену шага:
 
 1. `POST /api/v1/Registration/CompleteStep/{contactId}` со шагом `PanStarted`.
 2. Пустое сообщение в `in.*.client.panverification.done`: контакт и признак, без номера и без данных карты.
@@ -117,4 +117,3 @@
 4. Мобильное приложение после 500 вызывает `POST /gatewayservice/clients/api/v1/pan/Surepass/save` с введённым PAN и `surepassVerified: false`, без имени отца и даты рождения. Метод отвечает успехом.
 5. На этом `save` поля `TSID`, части имени, имя отца, дата рождения, `Name`, `GenderId` и `TSPanSource` не меняются. Строка `iti_pan_parsed` не создаётся.
 6. Для нового клиента уходят `PanStarted` и сообщение `panverification.done` без номера, с `surepassVerified: false`. Шаг `PanVerification` закрывается, заявка переходит в Aadhaar verification, фиксируется `PanDone`. `application.Pan` остаётся прежним.
-7. `save` с `surepassVerified: false` без предшествующего 500 от `details` отвечает 400, шаг PAN не закрывается.
