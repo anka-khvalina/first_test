@@ -13,24 +13,22 @@
 
 ## [update] `GET /api/v1/application/AccountData`
 
-Сейчас `clientName` может быть взят из `Contact.Name`. Если актуального счёта нет, метод создаёт `bank_account` из старой заявки и `Contact.Name`.
+Повторный клиент приходит в этот метод со своей строкой `bank_account`. Метод её не создаёт. Ответ 404, если строки нет, остаётся как сейчас и в эту доработку не входит.
 
 Убираем:
 
 - подстановку `Contact.Name` в `clientName`;
-- запись `Contact.Name` в `bank_account.customer_name` перед ответом;
-- создание `bank_account` из старой заявки и `Contact.Name`, когда актуального счёта нет.
+- запись `Contact.Name` в `bank_account.customer_name` перед ответом.
 
 Добавляем:
 
-- `clientName` читается только из `bank_account.customer_name`;
+- `clientName` читается только из `bank_account.customer_name` этой строки;
 - имя в счёте есть: `clientName` равен `customer_name`;
-- имя пустое (`null` или пробел): в ответе `"clientName": ""`, поле остаётся в JSON;
-- актуального счёта нет: ответ 404, строка `bank_account` не создаётся.
+- имя пустое (`null` или пробел): в ответе `"clientName": ""`, поле остаётся в JSON.
 
 Оставляем номер счёта, IFSC и остальные поля ответа.
 
-Мобильное приложение на пустой `clientName` и на 404 открывает шаг BAV, даже если номер счёта и IFSC уже есть.
+Мобильное приложение на пустой `clientName` открывает шаг BAV, даже если номер счёта и IFSC уже есть.
 
 ## [update] `POST /api/v1/WishLoan`
 
@@ -83,6 +81,5 @@
 2. Имя пустое, `Contact.Name` заполнен. `GET /api/v1/application/AccountData` возвращает 200, номер счёта и IFSC, `"clientName": ""` и не записывает `Contact.Name` в `bank_account.customer_name`. Мобильное приложение открывает BAV. `POST /api/v1/WishLoan` возвращает 400 и шаг банка не закрывает.
 3. Имя заполнено, `last_request_date` равен или старше 3 лет. `POST /api/v1/WishLoan` возвращает 400 и шаг банка не закрывает. `POST /api/v1/accounts` вызывает Cashfree даже для того же счёта и IFSC.
 4. `last_request_date` пустой. Та же повторная проверка, что в пункте 3.
-5. Актуального счёта нет. `GET /api/v1/application/AccountData` отвечает 404 и не создаёт строку `VALID` из старой заявки. Клиент проходит ввод счёта и Penny Drop.
-6. Новый вызов `POST /api/v1/accounts` вернул непустой `data.nameAtBank` и прошёл обычные проверки. Шаг закрыт, в `bank_account.customer_name` и в заявке новое имя, `last_request_date` обновлена.
-7. Новый вызов успешен, но `data.nameAtBank` отсутствует или после `TrimNameAtBank` пустой. Шаг не закрыт, результат нельзя переиспользовать, пустое имя в выдачу не уходит.
+5. Новый вызов `POST /api/v1/accounts` вернул непустой `data.nameAtBank` и прошёл обычные проверки. Шаг закрыт, в `bank_account.customer_name` и в заявке новое имя, `last_request_date` обновлена.
+6. Новый вызов успешен, но `data.nameAtBank` отсутствует или после `TrimNameAtBank` пустой. Шаг не закрыт, результат нельзя переиспользовать, пустое имя в выдачу не уходит.
