@@ -2,7 +2,9 @@
 
 Требование по [IN-9797](https://infinto.atlassian.net/browse/IN-9797). База: [BRD Bank Account Re-verification for Repeat Customers](https://infinto.atlassian.net/wiki/spaces/CBRD/pages/4312629257/Bank+Account+Re-verification+for+Repeat+Customers), эпик [IN-9702](https://infinto.atlassian.net/browse/IN-9702).
 
-Новых методов нет. Меняются три существующих. В заголовке у такого метода стоит `[update]`.
+Новых методов нет. Меняются три существующих метода ApplicationService. В заголовке у такого метода стоит `[update]`.
+
+Участвуют мобильное приложение, GatewayService, ApplicationService и Cashfree. Логика меняется в ApplicationService. GatewayService свои правила не меняет и проксирует те же методы.
 
 Повторный клиент идёт на новый Penny Drop, если выполнено хотя бы одно условие:
 
@@ -11,7 +13,9 @@
 
 Имя из `Contact.Name`, `FSAccountHolderName` и логов Cashfree в `bank_account.customer_name` не подставляется. Новое имя появляется только из непустого `data.nameAtBank` успешного Penny Drop.
 
-## [update] `GET /api/v1/application/AccountData`
+## [update] ApplicationService `GET /api/v1/application/AccountData`
+
+Мобильное приложение вызывает GatewayService `GET /application/api/v1/application/AccountData`. GatewayService передаёт вызов в ApplicationService.
 
 Повторный клиент приходит в этот метод со своей строкой `bank_account`. Метод её не создаёт. Ответ 404, если строки нет, остаётся как сейчас и в эту доработку не входит.
 
@@ -30,9 +34,9 @@
 
 Мобильное приложение на пустой `clientName` открывает шаг BAV, даже если номер счёта и IFSC уже есть.
 
-## [update] `POST /api/v1/WishLoan`
+## [update] ApplicationService `POST /api/v1/WishLoan`
 
-Метод внутри вызывает `GetRepeatClientBank`. Сейчас для повторного клиента он закрывает шаг банка сохранённым `bank_account` (`IsActual = true`) и Cashfree не вызывается, в том числе при пустом `customer_name`.
+Мобильное приложение вызывает GatewayService `POST /application/api/v1/WishLoan`. GatewayService передаёт вызов в ApplicationService. Метод внутри вызывает `GetRepeatClientBank`. Сейчас для повторного клиента он закрывает шаг банка сохранённым `bank_account` (`IsActual = true`) и Cashfree не вызывается, в том числе при пустом `customer_name`.
 
 Убираем закрытие шага этим старым результатом, если имя пустое или проверка старше границы 3 лет.
 
@@ -45,15 +49,15 @@
 
 Мобильное приложение по ответу 400 открывает шаг BAV.
 
-## [update] `POST /api/v1/Accounts`
+## [update] ApplicationService `POST /api/v1/Accounts`
 
-Это метод Application Service из [IN-2732](https://infinto.atlassian.net/wiki/spaces/ITA/pages/2611118085/IN-2732+Changing+the+logic+of+requests+to+Cashfree). Мобильное приложение с экрана `/bank_details` вызывает Gateway `POST /application/api/v1/Accounts` и передаёт номер счёта, IFSC и банк. Gateway отдаёт вызов в Application Service. Penny Drop делает уже Application Service: `GET https://payout-api.cashfree.com/payout/v1.2/validation/bankDetails`.
+Это метод ApplicationService из [IN-2732](https://infinto.atlassian.net/wiki/spaces/ITA/pages/2611118085/IN-2732+Changing+the+logic+of+requests+to+Cashfree). Мобильное приложение с экрана `/bank_details` вызывает GatewayService `POST /application/api/v1/Accounts` и передаёт номер счёта, IFSC и банк. GatewayService отдаёт вызов в ApplicationService. Penny Drop делает ApplicationService: `GET https://payout-api.cashfree.com/payout/v1.2/validation/bankDetails` в Cashfree.
 
 Мобильное приложение ответ Cashfree не видит. Ему приходит только ответ нашего метода. Новых кодов нет: мобила реагирует на те же HTTP и `code`, что и сейчас.
 
 ### Ответ Cashfree
 
-Application Service читает у Cashfree `accountStatus`, `message` и `data.nameAtBank`. HTTP Cashfree в ответ мобиле не копируется.
+ApplicationService читает у Cashfree `accountStatus`, `message` и `data.nameAtBank`. HTTP Cashfree в ответ мобиле не копируется.
 
 - Проверка прошла: HTTP 200, `accountStatus = VALID`, `message = Bank Account details verified successfully`, `data.nameAtBank` после `Trim()` непустой.
 - Бизнес-отказ. Чаще всего тоже HTTP 200: `accountStatus` равен `INVALID` или `UNABLE_TO_VALIDATE`, либо `VALID` с другим `message`. Сюда входит `Bank Account is valid but Name at Bank is unavailable`.
@@ -90,7 +94,7 @@ Application Service читает у Cashfree `accountStatus`, `message` и `data
 
 ### Что меняем
 
-1. Убираем развилку «этот же счёт уже сохранён как успешный». Сейчас при `account_status = VALID` и `verification_message = Bank Account details verified successfully` метод в Cashfree не ходит и отдаёт мобиле HTTP 200 со старым результатом. Клиент уже открыл экран и отправил реквизиты, значит проверка нужна заново. Метод вызывает Cashfree, даже если номер счёта и IFSC не изменились. Свежий счёт с заполненным именем до этого экрана не доходит: шаг закрывает `POST /api/v1/WishLoan`.
+1. Убираем развилку «этот же счёт уже сохранён как успешный». Сейчас при `account_status = VALID` и `verification_message = Bank Account details verified successfully` ApplicationService в Cashfree не ходит и отдаёт мобиле HTTP 200 со старым результатом. Клиент уже открыл экран и отправил реквизиты, значит проверка нужна заново. ApplicationService вызывает Cashfree, даже если номер счёта и IFSC не изменились. Свежий счёт с заполненным именем до этого экрана не доходит: шаг закрывает ApplicationService в `POST /api/v1/WishLoan`.
 2. После ответа Cashfree остаются текущие проверки: счёт живой, имя сходится, лимит попыток не выбран. 72 часа по-прежнему считают попытки, а не срок годности проверки. Новых кодов эти проверки не добавляют. Неуспех по ним — HTTP 400 с `BankAccountValidationFailed`.
 3. Новый Penny Drop не прошёл, а в базе ещё лежит старый успешный счёт. Мобила получает тот же ответ, что и сейчас при неуспешной проверке: HTTP 400 с `BankAccountValidationFailed` или HTTP 500. Успешное тело со старой строки в этот ответ не подставляется, сообщение в `application.bankaccount` не отправляется, шаг не закрывается. `last_request_date` старой успешной строки на этом ответе не обновляется. До HTTP 200 с `code = Bank Account Validation Successful` клиент к выдаче не переходит.
 4. Cashfree вернул HTTP 200 и успешные `accountStatus` с `message`, но `data.nameAtBank` нет или после `Trim()` строка пустая. Мобиле отдаём HTTP 400, `code = BankAccountValidationFailed`, `message = Please use your other bank account`. Шаг не закрываем. `bank_account.customer_name` не пишем, пустое имя в заявку и в выдачу не кладём. Строку успешной не помечаем: `verification_message` не равен `Bank Account details verified successfully`, `last_request_date` как дату успешной проверки не обновляем. Следующая заявка этот ответ как успешный не переиспользует.
