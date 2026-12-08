@@ -123,6 +123,8 @@ ApplicationService читает у Cashfree `accountStatus`, `message` и `data.
 
 `cashfree.subscriptions`, `upi_consent` и `upi_bank_account` не меняются.
 
+`GET /api/v1/application/application/nextstep/{currentScreen}` не меняется. Для повторного клиента он уже отдаёт экран `bank_details`, пока заявка в статусе PennyDrop verification. Срок 3 лет и пустое имя проверяет ApplicationService в `POST /api/v1/WishLoan`: шаг не закрывается, и NextStep остаётся на `bank_details` по текущей таблице экранов.
+
 ## Приёмка
 
 1. Актуальный счёт, имя заполнено, `last_request_date` моложе 3 лет. ApplicationService `GET /api/v1/application/AccountData` возвращает это имя в `clientName`. ApplicationService `POST /api/v1/WishLoan` закрывает шаг банка без нового Penny Drop. До экрана `/bank_details` и до `POST /api/v1/Accounts` клиент не доходит.
