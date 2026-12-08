@@ -47,27 +47,13 @@
 
 ## [update] `POST /api/v1/Accounts`
 
-Это `POST /api/v1/Accounts` в Application Service, описан в [IN-2732](https://infinto.atlassian.net/wiki/spaces/ITA/pages/2611118085/IN-2732+Changing+the+logic+of+requests+to+Cashfree). Мобильное приложение вызывает его с экрана `/bank_details`, когда клиент отправляет номер счёта, IFSC и банк. Метод ходит в Cashfree за Penny Drop. Сейчас, если такой счёт уже сохранён как `VALID` с сообщением `Bank Account details verified successfully`, Cashfree не вызывается и шаг закрывается старым результатом.
+Это метод Application Service из [IN-2732](https://infinto.atlassian.net/wiki/spaces/ITA/pages/2611118085/IN-2732+Changing+the+logic+of+requests+to+Cashfree). Мобильное приложение вызывает его с экрана `/bank_details`, когда клиент отправляет номер счёта, IFSC и банк. Дальше метод делает Penny Drop: `https://payout-api.cashfree.com/payout/v1.2/validation/bankDetails`.
 
-Убираем это переиспользование, если имя пустое или проверка старше границы 3 лет.
-
-Добавляем в этих двух случаях вызов Cashfree `https://payout-api.cashfree.com/payout/v1.2/validation/bankDetails`, даже если номер счёта и IFSC не изменились.
-
-Оставляем:
-
-- переиспользование без Cashfree, когда имя заполнено и `last_request_date` строго моложе 3 лет;
-- обычные проверки после вызова: валидность счёта, сверка имени, лимит попыток;
-- окно 72 часов считает попытки, не срок действия проверки.
-
-Если новый вызов неуспешен, старый результат шаг не закрывает. До успешной проверки клиент к выдаче не переходит.
-
-### Пустой `data.nameAtBank` в этом же методе
-
-Убираем сохранение пустого имени как пригодного `bank_account.customer_name` и передачу его в выдачу.
-
-Добавляем: успешный ответ Cashfree, в котором `data.nameAtBank` отсутствует или после `TrimNameAtBank` становится пустым, шаг не закрывает. Такой результат нельзя переиспользовать.
-
-После успеха с непустым `data.nameAtBank` метод пишет `bank_account.customer_name`, `last_request_date = UtcNow` и остальные поля ответа. Срок 3 года считается заново от этой даты. В заявку и дальше в выдачу уходит это новое имя.
+1. Убираем развилку «этот же счёт уже сохранён как успешный». Сейчас так: статус `VALID` и текст `Bank Account details verified successfully` — в Cashfree не ходим и закрываем шаг старым результатом. Клиент уже открыл экран и отправил реквизиты, значит проверка нужна заново. Метод вызывает Cashfree, даже если номер счёта и IFSC не изменились. Свежий счёт с заполненным именем до этого экрана не доходит: шаг закрывает `POST /api/v1/WishLoan`.
+2. После ответа Cashfree остаются обычные проверки: счёт живой, имя сходится, лимит попыток не выбран. 72 часа по-прежнему считают попытки, а не срок годности проверки.
+3. Новый ответ неуспешный — старый успешный результат шаг не закрывает. До успешной проверки клиент к выдаче не переходит.
+4. Ответ успешный, но `data.nameAtBank` нет или после `TrimNameAtBank` строка пустая. Шаг не закрываем, такое имя в `bank_account.customer_name` и в выдачу не пишем, следующим разом этот ответ не переиспользуем.
+5. Ответ успешный и `data.nameAtBank` непустой. Пишем `bank_account.customer_name`, `last_request_date = UtcNow` и остальные поля ответа. Три года считаются заново от этой даты. В заявку и в выдачу уходит новое имя.
 
 Массового перевызова текущего портфеля нет. Правило срабатывает на следующей заявке.
 
@@ -77,7 +63,7 @@
 
 ## Приёмка
 
-1. Актуальный счёт, имя заполнено, `last_request_date` моложе 3 лет. `GET /api/v1/application/AccountData` возвращает это имя в `clientName`. `POST /api/v1/WishLoan` закрывает шаг банка без нового Penny Drop. Повторный `POST /api/v1/Accounts` с тем же счётом и IFSC Cashfree не вызывает.
+1. Актуальный счёт, имя заполнено, `last_request_date` моложе 3 лет. `GET /api/v1/application/AccountData` возвращает это имя в `clientName`. `POST /api/v1/WishLoan` закрывает шаг банка без нового Penny Drop. До экрана `/bank_details` и до `POST /api/v1/Accounts` клиент не доходит.
 2. Имя пустое, `Contact.Name` заполнен. `GET /api/v1/application/AccountData` возвращает 200, номер счёта и IFSC, `"clientName": ""` и не записывает `Contact.Name` в `bank_account.customer_name`. Мобильное приложение открывает BAV. `POST /api/v1/WishLoan` возвращает 400 и шаг банка не закрывает.
 3. Имя заполнено, `last_request_date` равен или старше 3 лет. `POST /api/v1/WishLoan` возвращает 400 и шаг банка не закрывает. `POST /api/v1/Accounts` вызывает Cashfree даже для того же счёта и IFSC.
 4. `last_request_date` пустой. Та же повторная проверка, что в пункте 3.
